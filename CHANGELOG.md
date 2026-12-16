@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-17
+
 ### Fixed
 
 - Rule set logs name each rule set once (`WAF app 'x' initialized with 661 rules`, not `WAF WAF app 'x'`) and say `WAF` instead of `Coraza`.
+
+### Security
+
+- Build with Go 1.27.5 and update golang.org/x/net to 0.65.0.
 
 ## [0.13.0] - 2026-12-09
 
