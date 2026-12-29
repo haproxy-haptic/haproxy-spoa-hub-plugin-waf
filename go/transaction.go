@@ -152,8 +152,9 @@ const maxMatchedVars = 5
 // separated list of VARIABLE or VARIABLE:KEY names — for example
 // "ARGS:id,REQUEST_FILENAME". It returns NAMES only and never MatchData.Value():
 // naming the fields that tripped a rule is what false-positive triage needs to
-// scope an exclusion, and unlike the value it carries no request content, so it
-// is safe in an access-log field where `data` is not.
+// scope an exclusion. A name that may be request content itself is withheld
+// (bareNames.reportedField), so the list is safe in an access-log field where
+// `data` is not.
 //
 // A list rather than a single name, because there is no single right answer: a
 // CRS block is usually anomaly-scored, so several rules of different severities
@@ -161,18 +162,19 @@ const maxMatchedVars = 5
 // of them. Ordering puts the rule reported in preferRuleID first, then the
 // remaining rules most-severe-first, so the most likely culprit leads. Entries
 // are deduplicated and capped at maxMatchedVars.
-func matchedVarName(matchedRules []types.MatchedRule, preferRuleID int) string {
+func matchedVarName(matchedRules []types.MatchedRule, preferRuleID int, request *requestText) string {
+	bare := newBareNames(request)
 	targets := func(mr types.MatchedRule) []string {
 		var out []string
 		for _, md := range mr.MatchedDatas() {
 			v := md.Variable().Name()
+			if v == "REQUEST_XML" {
+				v = "XML" // Coraza's name for the variable rules call XML.
+			}
 			if !isRequestVariable(v) {
 				continue
 			}
-			if k := md.Key(); k != "" {
-				v += ":" + k
-			}
-			out = append(out, v)
+			out = append(out, bare.reportedField(v, md.Key()))
 		}
 		return out
 	}
@@ -216,15 +218,27 @@ func matchedVarName(matchedRules []types.MatchedRule, preferRuleID int) string {
 	return strings.Join(names, ",")
 }
 
-func buildResult(tx types.Transaction, interrupted bool, exposeMatchedData bool, matchedDataMaxBytes int, includeControls bool) C.coraza_result_t {
+func matchedVarCString(matchedRules []types.MatchedRule, ruleID int, request *requestText) *C.char {
+	if request == nil {
+		return nil
+	}
+	if names := matchedVarName(matchedRules, ruleID, request); names != "" {
+		return C.CString(names)
+	}
+	return nil
+}
+
+// buildResult reports the matched fields only when given the request they are
+// checked against.
+func buildResult(tx types.Transaction, request *requestText, interrupted bool, exposeMatchedData bool, matchedDataMaxBytes int, includeControls bool) C.coraza_result_t {
 	matched := tx.MatchedRules()
-	result := buildVerdict(tx, matched, interrupted, exposeMatchedData, matchedDataMaxBytes)
+	result := buildVerdict(tx, matched, request, interrupted, exposeMatchedData, matchedDataMaxBytes)
 	result.rules_hit = C.int(len(matched))
 	result.matched_rules = matchedRulesJSON(matched, includeControls, int(result.rule_id))
 	return result
 }
 
-func buildVerdict(tx types.Transaction, matchedRules []types.MatchedRule, interrupted bool, exposeMatchedData bool, matchedDataMaxBytes int) C.coraza_result_t {
+func buildVerdict(tx types.Transaction, matchedRules []types.MatchedRule, request *requestText, interrupted bool, exposeMatchedData bool, matchedDataMaxBytes int) C.coraza_result_t {
 	result := allowResult()
 
 	// Compute anomaly score by summing severities of disruptive-category rules.
@@ -255,9 +269,7 @@ func buildVerdict(tx types.Transaction, matchedRules []types.MatchedRule, interr
 			if exposeMatchedData && it.Data != "" {
 				result.data = C.CString(boundedLogValue(it.Data, matchedDataMaxBytes))
 			}
-			if n := matchedVarName(matchedRules, it.RuleID); n != "" {
-				result.matched_var = C.CString(n)
-			}
+			result.matched_var = matchedVarCString(matchedRules, it.RuleID, request)
 			return result
 		}
 	}
@@ -273,9 +285,7 @@ func buildVerdict(tx types.Transaction, matchedRules []types.MatchedRule, interr
 			result.rule_id = C.int(ruleID)
 			result.action = actionDeny
 			result.status = 403
-			if n := matchedVarName(matchedRules, ruleID); n != "" {
-				result.matched_var = C.CString(n)
-			}
+			result.matched_var = matchedVarCString(matchedRules, ruleID, request)
 			return result
 		}
 	}
@@ -358,12 +368,16 @@ func coraza_process_request(
 		interrupted = true
 	}
 
+	var goBody []byte
+	if body != nil && bodyLen > 0 {
+		goBody = C.GoBytes(unsafe.Pointer(body), bodyLen)
+	}
+
 	// Phase 2: Request body
 	// Always call ProcessRequestBody even without body data, because CRS
 	// anomaly scoring rules (949110) fire at the end of phase 2.
 	if !interrupted {
-		if body != nil && bodyLen > 0 {
-			goBody := C.GoBytes(unsafe.Pointer(body), bodyLen)
+		if len(goBody) > 0 {
 			bodyIt, _, err := tx.WriteRequestBody(goBody)
 			if err != nil {
 				// Request-triggerable parse failures are surfaced through the
@@ -396,7 +410,8 @@ func coraza_process_request(
 		result = engineErrorResult(400)
 		metricsErrors.Add(1)
 	} else {
-		result = buildResult(tx, interrupted, exposeMatchedData != 0, int(matchedDataMaxBytes), inst.includeCRSControlRuleHits)
+		request := &requestText{uri: uri, headers: hdrs, body: goBody}
+		result = buildResult(tx, request, interrupted, exposeMatchedData != 0, int(matchedDataMaxBytes), inst.includeCRSControlRuleHits)
 	}
 
 	// A disruptive action is a deny even if it has no HTTP status. Coraza's
@@ -491,7 +506,7 @@ func coraza_process_response(
 		result = engineErrorResult(502)
 		metricsErrors.Add(1)
 	} else {
-		result = buildResult(tx, interrupted, false, 0, entry.includeCRSControlRuleHits)
+		result = buildResult(tx, nil, interrupted, false, 0, entry.includeCRSControlRuleHits)
 	}
 
 	if result.status != 0 && detectOnly != 0 && !processingError {

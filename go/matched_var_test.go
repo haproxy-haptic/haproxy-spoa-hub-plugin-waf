@@ -27,7 +27,8 @@ func TestMatchedVarName(t *testing.T) {
 	}()
 
 	tx.ProcessConnection("192.168.1.1", 12345, "10.0.0.1", 80)
-	tx.ProcessURI("/search?id="+injected, "GET", "HTTP/1.1")
+	request := &requestText{uri: "/search?id=" + injected}
+	tx.ProcessURI(request.uri, "GET", "HTTP/1.1")
 	tx.AddRequestHeader("Host", "example.com")
 	tx.ProcessRequestHeaders()
 	tx.ProcessRequestBody()
@@ -39,7 +40,7 @@ func TestMatchedVarName(t *testing.T) {
 
 	// preferRuleID 0: no specific rule requested, so the first matched rule that
 	// names a target wins — the plain "which field tripped something" case.
-	got := matchedVarName(matched, 0)
+	got := matchedVarName(matched, 0, request)
 	if got == "" {
 		t.Fatal("expected a matched target name, got empty")
 	}
@@ -88,7 +89,7 @@ func TestMatchedVarName(t *testing.T) {
 	// Preferring a rule that DID match must report that rule's own target, so the
 	// reported target belongs to the reported rule id.
 	first := matched[0].Rule().ID()
-	if n := matchedVarName(matched, first); n == "" {
+	if n := matchedVarName(matched, first, request); n == "" {
 		t.Errorf("preferring rule %d (which matched) returned no target", first)
 	}
 
@@ -96,11 +97,11 @@ func TestMatchedVarName(t *testing.T) {
 	// This is the anomaly-threshold case: CRS 949110 is reported in rule_id but
 	// carries no matched data of its own, and that is exactly when an operator
 	// needs to know which field contributed.
-	if n := matchedVarName(matched, 999999); n == "" {
+	if n := matchedVarName(matched, 999999, request); n == "" {
 		t.Error("preferring an unmatched rule id must fall back to the first rule that names a target")
 	}
 
-	if n := matchedVarName(nil, 0); n != "" {
+	if n := matchedVarName(nil, 0, request); n != "" {
 		t.Errorf("no matched rules must yield an empty target, got %q", n)
 	}
 }

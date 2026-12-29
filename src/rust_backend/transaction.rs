@@ -1,5 +1,6 @@
 //! Native evaluation, with a lease spanning the request and response callbacks.
 mod cache;
+mod field_name;
 mod result;
 
 use std::borrow::Cow;
@@ -176,6 +177,7 @@ pub(crate) fn evaluate_request(
         Ok(()) => {
             let mut result = lease.catalog.result(
                 &lease.tx,
+                Some(&request),
                 config.expose_matched_data,
                 config.matched_data_max_bytes,
             );
@@ -219,7 +221,7 @@ pub(crate) fn evaluate_response(
             Evaluation::error(502)
         }
         Ok(()) => {
-            let mut result = lease.catalog.result(&lease.tx, false, 0);
+            let mut result = lease.catalog.result(&lease.tx, None, false, 0);
             // The Go response callback uses an HTTP status as its override
             // condition; a statusless drop remains a drop.
             if detect_only && result.status != 0 {

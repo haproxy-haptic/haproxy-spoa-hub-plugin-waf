@@ -8,6 +8,8 @@ use zentinel_modsec::{
     parser::{Action, LoggingAction, MetadataAction},
 };
 
+use super::field_name::BareNames;
+use crate::backend::Request;
 use crate::config::{MatchedDataLog, PluginConfig};
 
 #[derive(Debug)]
@@ -117,7 +119,14 @@ impl RuleCatalog {
         }
     }
 
-    pub(super) fn result(&self, tx: &Transaction, expose_data: bool, limit: i32) -> Evaluation {
+    /// Reports the matched fields only when given the request they are checked against.
+    pub(super) fn result(
+        &self,
+        tx: &Transaction,
+        request: Option<&Request<'_>>,
+        expose_data: bool,
+        limit: i32,
+    ) -> Evaluation {
         let mut result = Evaluation::allow();
         let interruption = tx.intervention();
         result.rule_id = interruption
@@ -167,11 +176,14 @@ impl RuleCatalog {
         } else {
             return result;
         }
-        result.matched_var = self.matched_variables(tx, result.rule_id);
+        if let Some(request) = request {
+            result.matched_var =
+                self.matched_variables(tx, result.rule_id, &BareNames::new(request));
+        }
         result
     }
 
-    fn matched_variables(&self, tx: &Transaction, preferred: i32) -> String {
+    fn matched_variables(&self, tx: &Transaction, preferred: i32, bare: &BareNames) -> String {
         let mut matches = Vec::new();
         for matched in tx.matched_data() {
             if !is_request_field(matched.variable.as_bytes()) {
@@ -191,6 +203,7 @@ impl RuleCatalog {
         matches.sort_by_key(|&(rank, _)| rank);
         let mut names = Vec::with_capacity(MAX_MATCHED_FIELDS);
         for (_, name) in matches {
+            let name = bare.reported_field(name);
             if !names.contains(&name) {
                 names.push(name);
                 if names.len() == MAX_MATCHED_FIELDS {
@@ -285,6 +298,22 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn get(query: &str) -> Request<'_> {
+        Request {
+            tx_id: "",
+            src_ip: "",
+            src_port: 0,
+            dst_ip: "",
+            dst_port: 0,
+            method: "GET",
+            path: "/",
+            query,
+            version: "HTTP/1.1",
+            headers: b"",
+            body: b"",
+        }
+    }
+
     #[test]
     fn verdict_retains_ordered_rule_hits_and_input_names_on_detect_only() {
         let engine = ModSecurity::from_string(
@@ -297,10 +326,11 @@ SecRule ARGS:category "@streq books" "id:2,phase:1,deny,status:418,severity:CRIT
         .unwrap();
         let catalog = RuleCatalog::new(&engine, &PluginConfig::default());
         let mut tx = engine.new_transaction();
-        tx.process_uri("/?category=books", "GET", "HTTP/1.1")
+        let query = "category=books";
+        tx.process_uri(&format!("/?{query}"), "GET", "HTTP/1.1")
             .unwrap();
         tx.process_request_headers().unwrap();
-        let mut result = catalog.result(&tx, true, 512);
+        let mut result = catalog.result(&tx, Some(&get(query)), true, 512);
         assert_eq!(
             (result.status, result.rule_id, result.rules_hit),
             (418, 2, 2)
@@ -331,14 +361,11 @@ SecRule ARGS:b|ARGS:c "@streq green" "t:none"
         .unwrap();
         let catalog = RuleCatalog::new(&engine, &PluginConfig::default());
         let mut tx = engine.new_transaction();
-        tx.process_uri(
-            "/?fallback=green&extra=green&other=green&a=green&b=green&c=green",
-            "GET",
-            "HTTP/1.1",
-        )
-        .unwrap();
+        let query = "fallback=green&extra=green&other=green&a=green&b=green&c=green";
+        tx.process_uri(&format!("/?{query}"), "GET", "HTTP/1.1")
+            .unwrap();
         tx.process_request_headers().unwrap();
-        let result = catalog.result(&tx, true, 512);
+        let result = catalog.result(&tx, Some(&get(query)), true, 512);
         assert_eq!((result.status, result.rule_id), (403, 4));
         assert_eq!(result.matched_var, "ARGS:a,ARGS:b,ARGS:fallback");
     }
@@ -354,10 +381,10 @@ SecRule REQUEST_METHOD "@streq GET" "id:3,phase:1,redirect:/target,status:307""#
         let mut tx = engine.new_transaction();
         tx.process_uri("/", "GET", "HTTP/1.1").unwrap();
         tx.process_request_headers().unwrap();
-        let result = catalog.result(&tx, true, 4);
+        let result = catalog.result(&tx, None, true, 4);
         assert_eq!((result.action, result.status), ("redirect", 307));
         assert_eq!(result.data, "/tar...");
-        assert!(catalog.result(&tx, false, 4).data.is_empty());
+        assert!(catalog.result(&tx, None, false, 4).data.is_empty());
         assert_eq!(bounded(b"a\n\xff", 3), "a..");
     }
 
