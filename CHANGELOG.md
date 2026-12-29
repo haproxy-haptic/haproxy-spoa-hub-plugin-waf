@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-29
+
 ### Security
 
 - `matched_var` no longer repeats request content that a client sent as a field name, such as a query string or form body without `=`, or a JSON key that is an email address. Both engines now report a name only if the argument or cookie has a value and the name is a plain identifier, and `<withheld>` in its place otherwise (`ARGS:<withheld>`). Ordinary names such as `ARGS:category` are still reported. The Rust engine reports a match in an XML body as `XML:/*` or `XML://@*` instead of the element's path. [Rules](README.md#matched-field-names)
