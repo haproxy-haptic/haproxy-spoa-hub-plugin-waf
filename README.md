@@ -123,9 +123,20 @@ The plugin sets these variables in HAProxy (prefixed with `hub.<plugin_name>.`):
 | `anomaly_score` | int | CRS anomaly score |
 | `rules_hit` | int | Number of request matches counted by `plugin_waf_rule_hits_total`, including CRS control rules when configured |
 | `rule_ids` | string | Comma-separated IDs of the matched rules that carry a severity (the anomaly score's rules), most severe first, at most 10; absent when none matched |
+| `matched_var` | string | Comma-separated names of up to five request fields the rules matched on, the reported rule's first, such as `ARGS:category`. Never their values; see [matched field names](#matched-field-names) |
 | `data` | string | Bounded interruption data; absent unless `expose_matched_data=true` |
 
 The shutdown log also contains a `rules_hit` field. It reports the engine-wide total, including CRS bookkeeping matches regardless of `include_crs_control_rule_hits`.
+
+#### Matched field names
+
+The client chooses the names of arguments, JSON and XML keys, form parts, cookies and headers, so a name can itself be request content. `matched_var` reports such a name only if it looks like one, and `<withheld>` in its place otherwise, such as `ARGS:<withheld>`. A name is withheld when:
+
+- the request has an argument or cookie of that name without a value, as in `?hunter2`, `?hunter2=` or a form body without `=`
+- it isn't a plain identifier: words of letters, digits, `_` and `-`, joined by dots or brackets (`filter[name]`, `json.user.id`), with at most three digits per word and 100 characters in total
+- it belongs to `FILES_SIZES`, which Go Coraza keys by the uploaded file's name
+
+Matches in XML bodies are reported as `XML:/*` or `XML://@*` without element names. A client that sends content as a plain name with a value, such as `?alice=1`, can't be told apart from an ordinary parameter, so that name is reported.
 
 ## Migration from coraza-spoa
 

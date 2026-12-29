@@ -13,5 +13,7 @@ pub mod ffi;
 #[cfg(feature = "rust-backend")]
 mod rust_backend;
 
+#[cfg(test)]
+mod matched_var_tests;
 mod plugin;
 pub mod watcher;
