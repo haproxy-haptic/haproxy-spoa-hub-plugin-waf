@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Security
+
+- `rule_match_log` no longer writes request content to the log through a rule's message. Both engines logged `msg` with its macros expanded, whatever `matched_data_log` said, so CRS 921180 logged the names of repeated parameters. They now log the message as written, such as `HTTP Parameter Pollution (%{MATCHED_VAR_NAME})`, in every `matched_data_log` mode. [Fields](README.md#rule-match-log)
+
+### Fixed
+
+- With the Rust engine, a chain whose first rule has no message logs the first message among its other rules, as the Go engine does.
+
 ## [0.13.2] - 2026-12-29
 
 ### Security

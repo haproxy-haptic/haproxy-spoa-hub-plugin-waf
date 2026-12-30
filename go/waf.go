@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -73,6 +75,19 @@ func matchedDataForLog(data string, mode, limit int) string {
 	}
 }
 
+// msgAction finds a msg action where an action can start: after the opening
+// quote of the action list or after a comma.
+var msgAction = regexp.MustCompile(`(?i)[",]\s*msg\s*:\s*(?:'((?:[^'\\]|\\.)*)'|([^,"]*))`)
+
+// messageAsWritten returns a rule's first msg with its macros unexpanded.
+// MatchedRule.Message has them expanded, which can put request content into it.
+func messageAsWritten(rule string) string {
+	if match := msgAction.FindStringSubmatch(rule); match != nil {
+		return strings.NewReplacer(`\'`, `'`, `\"`, `"`).Replace(match[1] + match[2])
+	}
+	return ""
+}
+
 // createWAF builds a new Coraza WAF instance from directives and optional config.
 func createWAF(
 	directives string,
@@ -124,15 +139,15 @@ func createWAF(
 	}
 
 	// Matched-rule logging is deliberately opt-in. Logging every rule match on
-	// hostile traffic is a log-amplification vector, and MatchedRule.Data may
-	// contain credentials or arbitrary request bodies.
+	// hostile traffic is a log-amplification vector, and MatchedRule.Data and
+	// MatchedRule.Message may contain credentials or arbitrary request bodies.
 	config = config.WithErrorCallback(func(mr types.MatchedRule) {
 		if !ruleMatchLog {
 			return
 		}
 		event := log.Warn().
 			Int("rule_id", mr.Rule().ID()).
-			Str("msg", boundedLogValue(mr.Message(), 512))
+			Str("msg", boundedLogValue(messageAsWritten(mr.Rule().Raw()), 512))
 		if data := matchedDataForLog(mr.Data(), matchedDataLogMode, matchedDataMaxBytes); data != "" {
 			event = event.Str("data", data)
 		}
