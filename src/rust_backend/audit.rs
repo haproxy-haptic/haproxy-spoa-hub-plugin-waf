@@ -284,6 +284,9 @@ SecRule ARGS:d "@streq 1" "id:4,phase:1,pass,noauditlog,log"
 SecRule ARGS:e "@streq 1" "id:5,phase:1,pass,nolog""#,
             target.display()
         );
+        let _guard = crate::plugin::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let waf = create_waf(&policy, None, 0, 0, 0, &PluginConfig::default()).unwrap();
         for (id, query, status) in [
             ("audit", "a=1", 200),

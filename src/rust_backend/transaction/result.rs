@@ -419,6 +419,9 @@ SecRule REQUEST_METHOD "@streq GET" "id:3,phase:1,redirect:/target,status:307""#
             matched_data_max_bytes: limit,
             ..PluginConfig::default()
         };
+        let _guard = crate::plugin::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let waf = create_waf(directives, None, 4096, 4096, 4096, &config).unwrap();
         let mut tx = waf.engine.new_transaction();
         tx.process_uri(uri, "GET", "HTTP/1.1").unwrap();
