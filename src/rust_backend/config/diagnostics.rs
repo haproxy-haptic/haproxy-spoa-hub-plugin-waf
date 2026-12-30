@@ -76,6 +76,34 @@ impl<S: Subscriber> Layer<S> for Unsupported {
     }
 }
 
+/// Collects why the engine could not compile a pattern when it first used it.
+struct FailedRegexes(Arc<Mutex<Vec<String>>>);
+impl<S: Subscriber> Layer<S> for FailedRegexes {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        struct Reason(Option<String>);
+        impl Visit for Reason {
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                if field.name() == "error" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        if event.metadata().target() != "zentinel_modsec::operators::pattern" {
+            return;
+        }
+        let mut reason = Reason(None);
+        event.record(&mut reason);
+        self.0.lock().unwrap().extend(reason.0);
+    }
+}
+
+pub(super) fn failed_regexes(run: impl FnOnce()) -> Vec<String> {
+    let failures = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(FailedRegexes(Arc::clone(&failures)));
+    tracing::subscriber::with_default(subscriber, run);
+    std::mem::take(&mut failures.lock().unwrap())
+}
+
 pub(super) fn checked<T>(
     compile: impl FnOnce() -> zentinel_modsec::Result<T>,
 ) -> zentinel_modsec::Result<T> {

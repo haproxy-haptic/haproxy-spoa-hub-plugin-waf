@@ -2292,6 +2292,40 @@ mod generation_log_tests {
         }
     }
 
+    /// Rules that match any value, so a load that evaluated a request would
+    /// show in every one of the places checked.
+    #[cfg(feature = "rust-backend")]
+    #[test]
+    fn a_load_leaves_no_trace_of_a_request() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Info);
+        let dir = tempfile::tempdir().unwrap();
+        let audit = dir.path().join("audit.log");
+        let directives = format!(
+            "SecRuleEngine On\nSecAuditLog {}\nSecAuditEngine On\nSecAuditLogParts AHZ\n\
+             SecAuditLogFormat JSON\n\
+             SecRule REQUEST_URI|ARGS \"@rx x*\" \"id:7431,phase:1,deny,log,msg:'load probe'\"",
+            audit.display()
+        );
+        let config = PluginConfig {
+            directives,
+            rule_match_log: true,
+            transaction_ttl_ms: 1000,
+            max_cached_transactions: 10,
+            ..PluginConfig::default()
+        };
+        let cache = TransactionCache::default();
+        let before = (cache.summary(), cache.len());
+
+        WafGeneration::build(&config).expect("generation builds");
+
+        assert_eq!((cache.summary(), cache.len()), before);
+        assert_eq!(std::fs::read_to_string(&audit).unwrap(), "");
+        let logs = CAPTURE.0.lock().unwrap().clone();
+        assert!(!logs.iter().any(|line| line.contains("7431")), "{logs:?}");
+    }
+
     #[test]
     fn compile_logs_name_each_rule_set_once() {
         let _ = log::set_logger(&CAPTURE);

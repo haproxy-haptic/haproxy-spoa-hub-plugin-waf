@@ -9,6 +9,7 @@
 ### Fixed
 
 - With the Rust engine, a chain whose first rule has no message logs the first message among its other rules, as the Go engine does.
+- With the Rust engine, the first requests after a rule set loads no longer time out. The engine compiled each `@rx` pattern for the first request that needed it, which took a request over 100 ms with the full CRS. The plugin now compiles them while it loads the rules, so a load takes about 0.5 s of CPU time more per rule set. Memory grows from about 50 to 110 MiB per rule set while a reload holds the old and the new ones, and from about 22 to 36 MiB after it. The running rule sets keep serving meanwhile. A pattern that can't be compiled is logged as a warning with its rule ID.
 
 ## [0.13.2] - 2026-12-29
 

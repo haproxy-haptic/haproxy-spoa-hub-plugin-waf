@@ -181,6 +181,11 @@ impl TransactionCache {
         self.0.errors.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.queue.state.lock().unwrap().leases.len()
+    }
+
     pub(crate) fn summary(&self) -> (u64, u64, u64, u64) {
         let count = |value: &AtomicU64| value.load(Ordering::Relaxed);
         (
