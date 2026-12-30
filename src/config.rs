@@ -482,7 +482,7 @@ impl PluginConfig {
                 "rule_match_log": {
                     "type": "boolean",
                     "default": false,
-                    "description": "Emit one structured warning for each matched rule. Disabled by default to prevent payload leakage and log-amplification attacks."
+                    "description": "Emit one structured warning for each matched rule, with its ID and its message as written, macros unexpanded. Disabled by default to prevent log-amplification attacks."
                 },
                 "include_crs_control_rule_hits": {
                     "type": "boolean",
@@ -493,7 +493,7 @@ impl PluginConfig {
                     "type": "string",
                     "enum": ["none", "hash", "truncate"],
                     "default": "none",
-                    "description": "How matched payload data is represented when rule_match_log is enabled."
+                    "description": "How rule_match_log represents the matched data (the rule's expanded logdata): none omits it, hash logs its SHA-256, truncate logs up to matched_data_max_bytes of it."
                 },
                 "matched_data_max_bytes": {
                     "type": "integer",

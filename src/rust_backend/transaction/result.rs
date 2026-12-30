@@ -61,6 +61,9 @@ struct RuleInfo {
     id: i64,
     severity: Option<u8>,
     log: bool,
+    /// The rule's `msg` as written. The engine's [`RuleMessage`] has its macros
+    /// expanded, which can put request content into it.
+    msg: String,
     hit_json: String,
     report_hit: bool,
 }
@@ -77,7 +80,8 @@ impl RuleCatalog {
     pub(crate) fn new(engine: &ModSecurity, config: &PluginConfig) -> Self {
         let mut rules = HashMap::default();
         for phase in Phase::ALL {
-            for rule in engine.ruleset().rules_for_phase(phase) {
+            let phase_rules = engine.ruleset().rules_for_phase(phase);
+            for rule in phase_rules {
                 let Some(name) = &rule.id else { continue };
                 let Ok(id) = name.parse::<i64>() else {
                     continue;
@@ -96,6 +100,12 @@ impl RuleCatalog {
                         _ => (),
                     }
                 }
+                // Like Go Coraza, a chain whose starter has no message takes the
+                // first one among its links.
+                let msg =
+                    std::iter::successors(Some(rule), |rule| phase_rules.get(rule.chain_next?))
+                        .find_map(|rule| rule.metadata.msg.as_deref())
+                        .unwrap_or_default();
                 let priority = severity.map_or(-1, i16::from);
                 rules.insert(
                     name.clone(),
@@ -103,6 +113,7 @@ impl RuleCatalog {
                         id,
                         severity,
                         log,
+                        msg: bounded(msg.as_bytes(), MAX_LOGGED_MESSAGE_BYTES),
                         report_hit: config.include_crs_control_rule_hits
                             || severity.is_some()
                             || !crs_tag,
@@ -215,30 +226,30 @@ impl RuleCatalog {
     }
 
     pub(super) fn log(&self, messages: &[RuleMessage]) {
-        for message in messages {
-            let Some(rule_id) = &message.rule_id else {
-                continue;
-            };
-            if !self.rules.get(rule_id).is_some_and(|r| r.log) {
-                continue;
-            }
-            let text = bounded(message.msg.as_deref().unwrap_or_default().as_bytes(), 512);
-            let bytes = message.data.as_deref().unwrap_or_default().as_bytes();
-            let data = match self.data_log {
-                MatchedDataLog::None => String::new(),
-                MatchedDataLog::Truncate => bounded(bytes, self.data_limit),
-                MatchedDataLog::Hash => sha256_hex(bytes),
-            };
-            if data.is_empty() {
-                log::warn!("WAF rule matched rule_id={rule_id} msg={text:?}");
-            } else {
-                log::warn!("WAF rule matched rule_id={rule_id} msg={text:?} data={data:?}");
-            }
+        for line in messages.iter().filter_map(|m| self.log_line(m)) {
+            log::warn!("{line}");
         }
+    }
+
+    fn log_line(&self, message: &RuleMessage) -> Option<String> {
+        let rule_id = message.rule_id.as_ref()?;
+        let rule = self.rules.get(rule_id).filter(|rule| rule.log)?;
+        let bytes = message.data.as_deref().unwrap_or_default().as_bytes();
+        let data = match self.data_log {
+            MatchedDataLog::None => String::new(),
+            MatchedDataLog::Truncate => bounded(bytes, self.data_limit),
+            MatchedDataLog::Hash => sha256_hex(bytes),
+        };
+        let mut line = format!("WAF rule matched rule_id={rule_id} msg={:?}", rule.msg);
+        if !data.is_empty() {
+            let _ = write!(line, " data={data:?}");
+        }
+        Some(line)
     }
 }
 
 const MAX_MATCHED_FIELDS: usize = 5;
+const MAX_LOGGED_MESSAGE_BYTES: i32 = 512;
 
 fn is_request_field(name: &[u8]) -> bool {
     const INPUTS: &[&str] = &[
@@ -297,6 +308,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rust_backend::config::create_waf;
 
     fn get(query: &str) -> Request<'_> {
         Request {
@@ -398,5 +410,126 @@ SecRule REQUEST_METHOD "@streq GET" "id:3,phase:1,redirect:/target,status:307""#
             sha256_hex(b""),
             "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+    }
+
+    fn logged(directives: &str, uri: &str, mode: MatchedDataLog, limit: i32) -> Vec<String> {
+        let config = PluginConfig {
+            rule_match_log: true,
+            matched_data_log: mode,
+            matched_data_max_bytes: limit,
+            ..PluginConfig::default()
+        };
+        let waf = create_waf(directives, None, 4096, 4096, 4096, &config).unwrap();
+        let mut tx = waf.engine.new_transaction();
+        tx.process_uri(uri, "GET", "HTTP/1.1").unwrap();
+        tx.add_request_header_bytes(b"User-Agent", b"canary-agent")
+            .unwrap();
+        tx.process_request_headers().unwrap();
+        tx.process_request_body().unwrap();
+        tx.messages()
+            .iter()
+            .filter_map(|message| waf.catalog.log_line(message))
+            .collect()
+    }
+
+    /// Go Coraza's `TestRuleMatchLog...` tests expect the same messages.
+    #[test]
+    fn logged_message_keeps_its_macros_unexpanded() {
+        for (rule, want) in [
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Found %{MATCHED_VAR} in %{MATCHED_VAR_NAME}'""#,
+                "Found %{MATCHED_VAR} in %{MATCHED_VAR_NAME}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Agent %{REQUEST_HEADERS.User-Agent}'""#,
+                "Agent %{REQUEST_HEADERS.User-Agent}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Seen %{TX.seen}',setvar:'tx.seen=%{MATCHED_VAR}'""#,
+                "Seen %{TX.seen}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Attack, detected',logdata:'%{MATCHED_VAR}'""#,
+                "Attack, detected",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'The \'UP\' prefix, a \"magic\" %{MATCHED_VAR}'""#,
+                r#"The 'UP' prefix, a "magic" %{MATCHED_VAR}"#,
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:%{MATCHED_VAR},logdata:'x'""#,
+                "%{MATCHED_VAR}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,logdata:'%{MATCHED_VAR}'""#,
+                "",
+            ),
+            (
+                r#"SecRule ARGS "!@streq msg:'wrong'" "id:1,phase:1,pass,log,msg:'right %{MATCHED_VAR}'""#,
+                "right %{MATCHED_VAR}",
+            ),
+            (
+                r#"SecAction "id:1,phase:1,pass,log,msg:'Query %{QUERY_STRING}'""#,
+                "Query %{QUERY_STRING}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Starter %{MATCHED_VAR}',chain"
+SecRule ARGS "@rx canary" "msg:'Link %{MATCHED_VAR}'""#,
+                "Starter %{MATCHED_VAR}",
+            ),
+            (
+                r#"SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,chain"
+SecRule ARGS "@rx canary" "msg:'Link %{MATCHED_VAR}'""#,
+                "Link %{MATCHED_VAR}",
+            ),
+        ] {
+            for mode in [
+                MatchedDataLog::None,
+                MatchedDataLog::Hash,
+                MatchedDataLog::Truncate,
+            ] {
+                let directives = format!("SecRuleEngine On\n{rule}");
+                let lines = logged(&directives, "/?q=canary+hunter2", mode, 128);
+                assert_eq!(lines.len(), 1, "{rule}: {lines:?}");
+                let start = format!("WAF rule matched rule_id=1 msg={want:?}");
+                assert!(lines[0].starts_with(&start), "{mode:?} {rule}: {lines:?}");
+                if mode != MatchedDataLog::Truncate {
+                    assert!(!lines[0].contains("canary"), "{mode:?} {rule}: {lines:?}");
+                }
+            }
+        }
+    }
+
+    /// CRS 921180 puts the parameter's name into its message.
+    #[test]
+    fn logged_message_of_a_crs_rule_omits_the_parameter_name() {
+        let directives = r#"Include @coraza.conf-recommended
+Include @crs-setup.conf.example
+SecAction "id:9001,phase:1,pass,nolog,setvar:tx.blocking_paranoia_level=3,setvar:tx.detection_paranoia_level=3"
+Include @owasp_crs/*.conf
+SecRuleEngine On"#;
+        let uri = "/?canary%20hunter2=1&canary%20hunter2=2";
+        let lines = logged(directives, uri, MatchedDataLog::None, 128);
+        let want = r#"WAF rule matched rule_id=921180 msg="HTTP Parameter Pollution (%{MATCHED_VAR_NAME})""#;
+        assert!(lines.iter().any(|line| line == want), "{lines:?}");
+        assert!(!lines.concat().contains("canary"), "{lines:?}");
+    }
+
+    #[test]
+    fn logged_data_follows_the_configured_mode() {
+        let rule = r#"SecRuleEngine On
+SecRule ARGS "@rx canary" "id:1,phase:1,pass,log,msg:'Found %{MATCHED_VAR}',logdata:'%{MATCHED_VAR}'""#;
+        let line = |mode, limit| logged(rule, "/?q=canary", mode, limit).concat();
+        let start = r#"WAF rule matched rule_id=1 msg="Found %{MATCHED_VAR}""#;
+        assert_eq!(line(MatchedDataLog::None, 128), start);
+        assert_eq!(
+            line(MatchedDataLog::Hash, 128),
+            format!("{start} data={:?}", sha256_hex(b"canary"))
+        );
+        assert_eq!(
+            line(MatchedDataLog::Truncate, 3),
+            format!(r#"{start} data="can...""#)
+        );
+        assert_eq!(line(MatchedDataLog::Truncate, 0), start);
     }
 }

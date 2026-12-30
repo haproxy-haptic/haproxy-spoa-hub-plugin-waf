@@ -83,8 +83,8 @@ request_body_in_memory_limit = 131072
 | `transaction_ttl_ms` | int | 10000 | TTL for cached transactions |
 | `max_cached_transactions` | int | 1024 | Hard cap on response-correlation transactions; requests fail closed when full |
 | `include_crs_control_rule_hits` | bool | false | Include OWASP_CRS-tagged matches without severity in `rules_hit` and `plugin_waf_rule_hits_total`. Custom rules without that tag, rules with severity, and the rule supplying the verdict always count. |
-| `rule_match_log` | bool | false | Emit a warning per matched rule; disabled by default to avoid log amplification |
-| `matched_data_log` | string | `none` | Matched-data logging mode: `none`, `hash`, or bounded `truncate` |
+| `rule_match_log` | bool | false | Emit a warning per matched rule with its ID and [message](#rule-match-log); disabled by default to avoid log amplification |
+| `matched_data_log` | string | `none` | How `rule_match_log` logs the matched data: `none`, `hash`, or bounded `truncate`; see [rule-match log](#rule-match-log) |
 | `matched_data_max_bytes` | int | 128 | Bound for truncated logs and exposed matched data |
 | `expose_matched_data` | bool | false | Expose bounded interruption data as a transaction variable |
 | `rule_watch_interval_ms` | int | 15000 | How often to re-check the rule files named by `Include` directives, recompiling in place when they change; `0` disables |
@@ -105,6 +105,18 @@ failed candidate leaves the serving generation untouched. Unknown application
 names are errors rather than silently falling back to the default policy.
 Applications with equal effective configuration share one compiled WAF:
 comments, blank lines and surrounding whitespace don't count.
+
+#### Rule-match log
+
+With `rule_match_log = true`, each matched rule that has `log` in effect writes a line with these fields:
+
+| Field | Content |
+|-------|---------|
+| `rule_id` | The rule's ID |
+| `msg` | The rule's `msg` as written, up to 512 bytes. Macros stay unexpanded, as in `HTTP Parameter Pollution (%{MATCHED_VAR_NAME})`, because their values can be request content. |
+| `data` | The rule's `logdata` with its macros expanded, which usually contains the matched value. `matched_data_log` controls it: `none` omits it, `hash` logs its SHA-256, and `truncate` logs its first `matched_data_max_bytes` bytes. |
+
+`msg` is the same in every mode, so only `truncate` writes request content to the log. Totals that CRS puts into a message, such as `Total Score: %{TX.BLOCKING_INBOUND_ANOMALY_SCORE}`, aren't filled in either; use the `anomaly_score` variable.
 
 ### HAProxy SPOE Configuration
 
