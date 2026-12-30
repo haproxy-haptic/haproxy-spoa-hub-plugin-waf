@@ -1,5 +1,6 @@
 //! Compile a complete Rust WAF generation or validate it against a staged filesystem.
 mod diagnostics;
+mod warm_up;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -18,6 +19,8 @@ use zentinel_modsec::{
     error::SourceLocation,
     parser::{Directive, OperatorName, Parser, ParserHost},
 };
+
+use warm_up::{WarmUp, compile_patterns};
 
 use super::audit::{AuditConfig, AuditWriter, RuleSources};
 use super::transaction::RuleCatalog;
@@ -92,6 +95,15 @@ pub(crate) fn create_waf(
     };
     let engine = compile(parser, &files).map_err(|e| files.logical_message(&e.to_string()))?;
     let audit = audit_config.open(&engine, sources)?.map(Arc::new);
+    let WarmUp { patterns, cold } = compile_patterns(
+        Phase::ALL
+            .into_iter()
+            .flat_map(|phase| engine.ruleset().rules_for_phase(phase)),
+    );
+    log::debug!(
+        "WAF compiled {} of {patterns} regular expressions at load; {cold} left to requests",
+        patterns - cold
+    );
     let catalog = Arc::new(RuleCatalog::new(&engine, config));
     #[cfg(test)]
     ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
